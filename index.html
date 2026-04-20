@@ -927,8 +927,92 @@ function showFilterSheet(){ populateFilters(); showSheet('filter-sheet'); }
 function showExportSheet(){ showSheet('export-sheet'); }
 
 // ===== FORMAT =====
-function fmt(n){ return '₺'+parseFloat(n||0).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2}); }
-function fmtD(s){ if(!s) return ''; try{ return new Date(s).toLocaleDateString('tr-TR',{day:'2-digit',month:'2-digit',year:'numeric'}); }catch(e){return s;} }
+function fmt(n){ return '\u20ba'+parseFloat(n||0).toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+
+// Türkçe ve İngilizce ay adları/kısaltmaları
+const MONTH_MAP = {
+  'oca':1,'jan':1,'january':1,'ocak':1,
+  'sub':2,'feb':2,'february':2,'subat':2,
+  'mar':3,'march':3,'mart':3,
+  'nis':4,'apr':4,'april':4,'nisan':4,
+  'may':5,'mayis':5,
+  'haz':6,'jun':6,'june':6,'haziran':6,
+  'tem':7,'jul':7,'july':7,'temmuz':7,
+  'agu':8,'aug':8,'august':8,'agustos':8,
+  'eyl':9,'sep':9,'september':9,'eylul':9,
+  'eki':10,'oct':10,'october':10,'ekim':10,
+  'kas':11,'nov':11,'november':11,'kasim':11,
+  'ara':12,'dec':12,'december':12,'aralik':12
+};
+
+function normMonthKey(s) {
+  // Türkçe özel karakterleri ASCII'ye çevir, lowercase yap
+  return s.toLowerCase()
+    .replace(/\u015f/g,'s').replace(/\u00fc/g,'u').replace(/\u00f6/g,'o')
+    .replace(/\u011f/g,'g').replace(/\u0131/g,'i').replace(/\u00e7/g,'c')
+    .replace(/\u00e2/g,'a').replace(/\u00ee/g,'i')
+    .slice(0,3);
+}
+
+function parseToISO(val) {
+  if (val === null || val === undefined || val === '') return '';
+
+  // Excel serial number
+  if (typeof val === 'number') {
+    if (val < 1 || val > 2958465) return '';
+    const d = new Date(Math.round((val - 25569) * 86400 * 1000));
+    if (isNaN(d)) return '';
+    const y = d.getUTCFullYear(), mo = d.getUTCMonth()+1, day = d.getUTCDate();
+    if (y < 1900 || y > 2100) return '';
+    return y+'-'+String(mo).padStart(2,'0')+'-'+String(day).padStart(2,'0');
+  }
+
+  // JS Date nesnesi
+  if (val instanceof Date) {
+    if (isNaN(val)) return '';
+    const y = val.getFullYear(), mo = val.getMonth()+1, day = val.getDate();
+    return y+'-'+String(mo).padStart(2,'0')+'-'+String(day).padStart(2,'0');
+  }
+
+  const s = String(val).trim();
+  if (!s) return '';
+
+  // YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0,10);
+
+  // GG.AA.YYYY veya GG/AA/YYYY veya GG-AA-YYYY
+  const mNum = s.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})/);
+  if (mNum) return mNum[3]+'-'+mNum[2].padStart(2,'0')+'-'+mNum[1].padStart(2,'0');
+
+  // YYYY.AA.GG
+  const mYMD = s.match(/^(\d{4})[.\/-](\d{1,2})[.\/-](\d{1,2})/);
+  if (mYMD) return mYMD[1]+'-'+mYMD[2].padStart(2,'0')+'-'+mYMD[3].padStart(2,'0');
+
+  // GG-Oca-2024 / GG-Oca-24 / GG Oca 2024 (Türkçe/İngilizce ay kısaltması)
+  const mTxt = s.match(/^(\d{1,2})[-.\s\/]([A-Za-z\u00C0-\u017E]+)[-.\s\/](\d{2,4})/);
+  if (mTxt) {
+    const day = mTxt[1].padStart(2,'0');
+    const moNum = MONTH_MAP[normMonthKey(mTxt[2])];
+    let yr = parseInt(mTxt[3]);
+    if (yr < 100) yr += yr < 50 ? 2000 : 1900;
+    // 2 haneli yıl: 24 → 2024; 3 haneli yıl (kesilmiş): 202 → mevcut yüzyılda tamamla (2024 gibi)
+    if (yr < 100) yr += yr < 50 ? 2000 : 1900;
+    else if (yr < 1000) { const cy = new Date().getFullYear(); yr = Math.round(cy/1000)*1000 + yr % 1000; }
+    if (!moNum || yr < 1900 || yr > 2100) return s;
+    return yr+'-'+String(moNum).padStart(2,'0')+'-'+day;
+  }
+
+  return s.slice(0,10);
+}
+
+// YYYY-MM-DD → GG.MM.YYYY
+function fmtD(s) {
+  if (!s) return '';
+  const iso = parseToISO(s);
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return String(s);
+  const parts = iso.split('-');
+  return parts[2]+'.'+parts[1]+'.'+parts[0];
+}
 function catIcon(name){ const c=S.categories.find(c=>c.name===name); return c?c.icon:'📋'; }
 function getUser(id){ return S.users.find(u=>u.id===id); }
 
@@ -1211,17 +1295,16 @@ function processFile(file){
   const r=new FileReader();
   r.onload=e=>{
     try{
-      const wb=XLSX.read(e.target.result,{type:'array',cellDates:true});
+      // cellDates:false → tarihleri ham değer olarak alıyoruz, parseToISO ile kendimiz çeviriyoruz
+      const wb=XLSX.read(e.target.result,{type:'array',cellDates:false});
       const ws=wb.Sheets[wb.SheetNames[0]];
-      const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
-      const data=rows.slice(1).filter(r=>r.some(c=>c!=='')).map(r=>{
-        let dv=r[0];
-        if(dv instanceof Date) dv=dv.toISOString().slice(0,10);
-        else if(typeof dv==='string'){ const p=dv.split(/[.\/\-]/); if(p.length===3){ if(p[0].length===4) dv=dv.slice(0,10); else dv=`${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`; }}
-        const inc=parseFloat(String(r[4]).replace(/[₺,\s]/g,''))||0;
-        const exp=parseFloat(String(r[5]).replace(/[₺,\s]/g,''))||0;
-        return{date:String(dv),category:String(r[1]||''),payment:String(r[2]||'Nakit'),notes:String(r[3]||''),income:inc,expense:exp};
-      }).filter(r=>r.income>0||r.expense>0);
+      const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',raw:true});
+      const data=rows.slice(1).filter(r=>r.some(c=>c!==''&&c!==null&&c!==undefined)).map(r=>{
+        const dv = parseToISO(r[0]);
+        const inc=parseFloat(String(r[4]).replace(/[₺,\s]/g,'').replace(',','.'))||0;
+        const exp=parseFloat(String(r[5]).replace(/[₺,\s]/g,'').replace(',','.'))||0;
+        return{date:dv,category:String(r[1]||''),payment:String(r[2]||'Nakit'),notes:String(r[3]||''),income:inc,expense:exp};
+      }).filter(r=>(r.income>0||r.expense>0)&&r.date);
       S.importData=data;
       document.getElementById('import-count').textContent=`${data.length} işlem bulundu`;
       document.getElementById('imp-head').innerHTML='<tr>'+['Tarih','Kategori','Ödeme','Gelir','Gider'].map(h=>`<th style="padding:6px 8px;text-align:left;font-size:11px;font-weight:600;color:var(--text2)">${h}</th>`).join('')+'</tr>';
